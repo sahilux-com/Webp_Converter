@@ -13,7 +13,7 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 - **SVG Studio**: Paste SVG code, preview it live on a checker/light/dark background,
   and download it as `.svg` or a 2x `.png`. Markup is rendered through a blob URL in an
   `<img>`, so scripts and external references inside pasted SVG stay inert.
-- **Video Downloader**: Paste a YouTube, X / Twitter or Pinterest link, pick a quality
+- **Video Downloader**: Paste a YouTube, X / Twitter, Pinterest or Instagram link, pick a quality
   (up to the source resolution, or MP3 audio) and save the file. Powered by the open-source
   [yt-dlp](https://github.com/yt-dlp/yt-dlp), run by a small local API inside the Vite server.
 - **Drag & Drop**: Intuitive file upload for both images and video.
@@ -84,7 +84,8 @@ WebM and the tab says so instead of failing silently.
 3. Name the file and click **Download SVG** (or **PNG** for a 2x raster export).
 
 **Download**
-1. Open the **Download** tab and paste a YouTube, X / Twitter or Pinterest video link.
+1. Open the **Download** tab and paste a YouTube, X / Twitter, Pinterest or Instagram video link
+   (public posts and reels; private or login-only content is not supported).
 2. Click **Fetch video**, choose a quality, then **Download MP4** (or **MP3**).
 3. The file is fetched by yt-dlp on your machine and handed to the browser when ready.
 

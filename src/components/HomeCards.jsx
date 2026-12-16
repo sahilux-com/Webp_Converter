@@ -52,7 +52,7 @@ const TOOLS = [
         id: 'download',
         label: 'Download',
         title: 'Video link to file',
-        description: 'Save YouTube, X / Twitter and Pinterest videos as MP4 or MP3.',
+        description: 'Save YouTube, X / Twitter, Pinterest and Instagram videos as MP4 or MP3.',
         icon: CloudDownload,
         tint: 'bg-rose-50 hover:bg-rose-100/80',
         iconTint: 'text-rose-600',

@@ -18,6 +18,7 @@ const PLATFORMS = [
     { id: 'youtube', label: 'YouTube', hosts: ['youtube.com', 'youtu.be', 'youtube-nocookie.com'] },
     { id: 'twitter', label: 'X / Twitter', hosts: ['twitter.com', 'x.com', 't.co'] },
     { id: 'pinterest', label: 'Pinterest', hosts: ['pinterest.com', 'pin.it'] },
+    { id: 'instagram', label: 'Instagram', hosts: ['instagram.com', 'instagr.am'] },
 ];
 
 const QUALITIES = ['best', '1080', '720', '480', '360', 'audio'];
@@ -50,7 +51,7 @@ export const parseSupportedUrl = (raw) => {
             : p.hosts.some(h => host === h || host.endsWith(`.${h}`))
     );
     if (!platform) {
-        throw new HttpError(400, 'Only YouTube, X/Twitter and Pinterest links are supported.');
+        throw new HttpError(400, 'Only YouTube, X/Twitter, Pinterest and Instagram links are supported.');
     }
     return { url: url.toString(), platform };
 };

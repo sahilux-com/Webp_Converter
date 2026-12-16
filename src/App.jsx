@@ -12,7 +12,7 @@ const VIEWS = [
   { id: 'images', label: 'Images', heading: 'Image Converter', subheading: 'Convert PNG and JPG assets to WebP.' },
   { id: 'videos', label: 'Video', heading: 'Video Converter', subheading: 'Re-encode MP4 and MOV clips to WebM.' },
   { id: 'svg', label: 'SVG', heading: 'SVG Studio', subheading: 'Preview SVG code and download the file.' },
-  { id: 'download', label: 'Download', heading: 'Video Downloader', subheading: 'Save videos from YouTube, X / Twitter and Pinterest links.' },
+  { id: 'download', label: 'Download', heading: 'Video Downloader', subheading: 'Save videos from YouTube, X / Twitter, Pinterest and Instagram links.' },
 ];
 
 const emptyTotals = { filesConverted: 0, savedBytes: 0, queued: 0 };

@@ -142,7 +142,7 @@ const VideoDownloader = () => {
                 <CardHeader>
                     <CardTitle className="text-slate-900">Video link</CardTitle>
                     <CardDescription className="text-slate-500">
-                        Paste a YouTube, X / Twitter or Pinterest link.
+                        Paste a YouTube, X / Twitter, Pinterest or Instagram link.
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
