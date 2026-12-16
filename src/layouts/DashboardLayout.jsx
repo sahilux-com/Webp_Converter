@@ -1,6 +1,7 @@
 import React from 'react';
 import {
     Clapperboard,
+    CloudDownload,
     FileCode2,
     ImageIcon,
     LayoutDashboard,
@@ -18,6 +19,7 @@ const NAV_ITEMS = [
     { id: 'images', label: 'Images', icon: ImageIcon },
     { id: 'videos', label: 'Video', icon: Clapperboard },
     { id: 'svg', label: 'SVG Studio', icon: FileCode2 },
+    { id: 'download', label: 'Downloader', icon: CloudDownload },
 ];
 
 const DashboardLayout = ({ children, activeView = 'home', onNavigate }) => {

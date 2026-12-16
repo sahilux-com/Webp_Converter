@@ -13,10 +13,13 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 - **SVG Studio**: Paste SVG code, preview it live on a checker/light/dark background,
   and download it as `.svg` or a 2x `.png`. Markup is rendered through a blob URL in an
   `<img>`, so scripts and external references inside pasted SVG stay inert.
+- **Video Downloader**: Paste a YouTube, X / Twitter or Pinterest link, pick a quality
+  (up to the source resolution, or MP3 audio) and save the file. Powered by the open-source
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp), run by a small local API inside the Vite server.
 - **Drag & Drop**: Intuitive file upload for both images and video.
 - **ZIP Download**: Download all converted files in a single archive.
 - **Analysis**: See size savings (original vs converted size).
-- **Client-Side Only**: Nothing is ever uploaded to a server.
+- **Local Only**: Converters run entirely in the browser; the downloader runs on your own machine.
 
 ## Getting Started
 
@@ -24,6 +27,9 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 
 - Node.js (v14 or higher)
 - npm or yarn
+- For the **Download** tab only: [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
+  [ffmpeg](https://ffmpeg.org/) on your `PATH` (`pip install -U yt-dlp`; `brew install ffmpeg`
+  or `apt install ffmpeg`). Set `YT_DLP_PATH` if the binary lives elsewhere.
 
 ### Installation
 
@@ -76,6 +82,16 @@ WebM and the tab says so instead of failing silently.
 1. Open the **SVG** tab, paste SVG markup (or use **Open** to load a `.svg` file).
 2. Check the live preview, switch the backdrop, and fix errors reported under the editor.
 3. Name the file and click **Download SVG** (or **PNG** for a 2x raster export).
+
+**Download**
+1. Open the **Download** tab and paste a YouTube, X / Twitter or Pinterest video link.
+2. Click **Fetch video**, choose a quality, then **Download MP4** (or **MP3**).
+3. The file is fetched by yt-dlp on your machine and handed to the browser when ready.
+
+The downloader needs the app to be running through `npm run dev` or `npm run preview`
+(the API lives in `server/downloader.js` and is not part of a static `dist` deploy).
+Sites change often — if a link stops working, update with `pip install -U yt-dlp`.
+Only download content you own or have permission to save.
 
 ## License
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Clapperboard, FileCode2, ImageIcon, Sparkles, Zap } from 'lucide-react';
+import { ArrowRight, Clapperboard, CloudDownload, FileCode2, ImageIcon, Sparkles, Zap } from 'lucide-react';
 
 /** Decorative artwork for the hero card, in the flat two-tone marketplace style. */
 const HeroArt = () => (
@@ -47,6 +47,15 @@ const TOOLS = [
         icon: FileCode2,
         tint: 'bg-emerald-50 hover:bg-emerald-100/80',
         iconTint: 'text-emerald-600',
+    },
+    {
+        id: 'download',
+        label: 'Download',
+        title: 'Video link to file',
+        description: 'Save YouTube, X / Twitter and Pinterest videos as MP4 or MP3.',
+        icon: CloudDownload,
+        tint: 'bg-rose-50 hover:bg-rose-100/80',
+        iconTint: 'text-rose-600',
     },
 ];
 
@@ -99,7 +108,7 @@ const HomeCards = ({ onNavigate, stats }) => (
             <div className="mb-4 flex items-center justify-between">
                 <h4 className="text-sm font-medium text-slate-600">All tools</h4>
             </div>
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
                 {TOOLS.map(tool => (
                     <button
                         key={tool.id}

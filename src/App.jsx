@@ -5,12 +5,14 @@ import HomeCards from '@/components/HomeCards';
 import ImageConverter from '@/components/ImageConverter';
 import VideoConverter from '@/components/VideoConverter';
 import SvgStudio from '@/components/SvgStudio';
+import VideoDownloader from '@/components/VideoDownloader';
 
 const VIEWS = [
   { id: 'home', label: 'Discover', heading: 'Discover', subheading: 'Pick a tool to get started.' },
   { id: 'images', label: 'Images', heading: 'Image Converter', subheading: 'Convert PNG and JPG assets to WebP.' },
   { id: 'videos', label: 'Video', heading: 'Video Converter', subheading: 'Re-encode MP4 and MOV clips to WebM.' },
   { id: 'svg', label: 'SVG', heading: 'SVG Studio', subheading: 'Preview SVG code and download the file.' },
+  { id: 'download', label: 'Download', heading: 'Video Downloader', subheading: 'Save videos from YouTube, X / Twitter and Pinterest links.' },
 ];
 
 const emptyTotals = { filesConverted: 0, savedBytes: 0, queued: 0 };
@@ -71,7 +73,7 @@ function App() {
 
         {view === 'home' && <HomeCards onNavigate={setView} stats={stats} />}
 
-        {view !== 'home' && view !== 'svg' && <StatsCards stats={stats} />}
+        {(view === 'images' || view === 'videos') && <StatsCards stats={stats} />}
 
         {/* Both converters stay mounted so queues survive tab switches. */}
         <div hidden={view !== 'images'}>
@@ -81,6 +83,10 @@ function App() {
           <VideoConverter onStatsChange={handleVideoStats} />
         </div>
         {view === 'svg' && <SvgStudio />}
+        {/* Stays mounted so a running download survives tab switches. */}
+        <div hidden={view !== 'download'}>
+          <VideoDownloader />
+        </div>
       </div>
     </DashboardLayout>
   );
