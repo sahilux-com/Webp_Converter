@@ -1,15 +1,21 @@
-// Local API behind the Download tab. It shells out to yt-dlp
-// (https://github.com/yt-dlp/yt-dlp), which does the actual extraction, and
-// is mounted into the Vite dev/preview server by vite.config.js.
+// API behind the Download tab. It shells out to yt-dlp
+// (https://github.com/yt-dlp/yt-dlp), which does the actual extraction.
+//
+// It runs in two modes:
+//  - local:  mounted into the Vite dev/preview server (vite.config.js). Uses
+//            yt-dlp + ffmpeg from the machine, download jobs with progress.
+//  - hosted: Vercel functions in api/downloader/. Stateless and without
+//            ffmpeg, so it streams a ready-made single-file MP4 straight
+//            through to the browser instead of merging separate streams.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, createReadStream, existsSync } from 'node:fs';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const PREFIX = '/api/downloader';
-const YT_DLP = process.env.YT_DLP_PATH || 'yt-dlp';
+const BUNDLED_YT_DLP = path.join(process.cwd(), 'bin', 'yt-dlp');
 const JOB_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_JOBS = 3;
 const INFO_TIMEOUT_MS = 60 * 1000;
@@ -24,6 +30,30 @@ const PLATFORMS = [
 const QUALITIES = ['best', '1080', '720', '480', '360', 'audio'];
 
 const jobs = new Map();
+
+let ytDlpPath;
+/** YT_DLP_PATH, else the binary bundled with a hosted deploy, else the PATH. */
+const resolveYtDlp = () => {
+    if (ytDlpPath) return ytDlpPath;
+    if (process.env.YT_DLP_PATH) {
+        ytDlpPath = process.env.YT_DLP_PATH;
+    } else if (existsSync(BUNDLED_YT_DLP)) {
+        ytDlpPath = BUNDLED_YT_DLP;
+        try {
+            accessSync(BUNDLED_YT_DLP, constants.X_OK);
+        } catch {
+            // The bundle is read-only; run an executable copy from the temp dir.
+            ytDlpPath = path.join(tmpdir(), 'yt-dlp');
+            copyFileSync(BUNDLED_YT_DLP, ytDlpPath);
+            chmodSync(ytDlpPath, 0o755);
+        }
+    } else {
+        ytDlpPath = 'yt-dlp';
+    }
+    return ytDlpPath;
+};
+
+const BASE_ARGS = ['--no-playlist', '--no-warnings', '--no-cache-dir'];
 
 class HttpError extends Error {
     constructor(status, message) {
@@ -58,7 +88,7 @@ export const parseSupportedUrl = (raw) => {
 
 const runYtDlp = (args, { timeoutMs } = {}) =>
     new Promise((resolve, reject) => {
-        const child = spawn(YT_DLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(resolveYtDlp(), args, { stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         const timer = timeoutMs && setTimeout(() => child.kill('SIGKILL'), timeoutMs);
@@ -73,21 +103,28 @@ const runYtDlp = (args, { timeoutMs } = {}) =>
 
 const missingToolError = (err) =>
     err?.code === 'ENOENT'
-        ? new HttpError(503, 'yt-dlp is not installed. Run "pip install -U yt-dlp" and restart the dev server.')
+        ? new HttpError(503, 'yt-dlp is not available on the server.')
         : err;
 
 /** Last "ERROR: ..." line of yt-dlp's output, which is the human-readable cause. */
 const describeFailure = (stderr) => {
     const lines = stderr.split('\n').map(l => l.trim()).filter(Boolean);
     const line = lines.reverse().find(l => l.startsWith('ERROR:')) ?? lines[0] ?? 'yt-dlp failed.';
+    if (/confirm you.re not a bot|login required|rate-limit reached/i.test(line)) {
+        return 'This site is refusing requests from the server right now (it asks for a sign-in). Try again later.';
+    }
     return line.replace(/^ERROR:\s*/, '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 300);
 };
 
-const getInfo = async (rawUrl) => {
+/** Formats that already hold video and audio in one plain http(s) file. */
+const isDirectFormat = (f) =>
+    f.vcodec !== 'none' && f.acodec !== 'none' && /^https?$/.test(f.protocol ?? '');
+
+const getInfo = async (rawUrl, { direct = false } = {}) => {
     const { url, platform } = parseSupportedUrl(rawUrl);
     let result;
     try {
-        result = await runYtDlp(['-J', '--no-playlist', '--no-warnings', '--', url], { timeoutMs: INFO_TIMEOUT_MS });
+        result = await runYtDlp(['-J', ...BASE_ARGS, '--', url], { timeoutMs: INFO_TIMEOUT_MS });
     } catch (err) {
         throw missingToolError(err);
     }
@@ -99,7 +136,7 @@ const getInfo = async (rawUrl) => {
 
     const heights = [...new Set(
         (data.formats ?? [])
-            .filter(f => f.vcodec && f.vcodec !== 'none' && f.height)
+            .filter(f => (direct ? isDirectFormat(f) : f.vcodec && f.vcodec !== 'none') && f.height)
             .map(f => f.height)
     )].sort((a, b) => b - a);
 
@@ -150,9 +187,9 @@ const startJob = async ({ url: rawUrl, quality = 'best' }) => {
     job.expiry = setTimeout(() => removeJob(job), JOB_TTL_MS);
     job.expiry.unref();
 
-    const child = spawn(YT_DLP, [
+    const child = spawn(resolveYtDlp(), [
         ...formatArgs(quality),
-        '--no-playlist', '--no-warnings', '--newline',
+        ...BASE_ARGS, '--newline',
         '--progress-template', 'download:PROGRESS %(progress._percent_str)s',
         '--trim-filenames', '120',
         '-o', path.join(dir, '%(title)s.%(ext)s'),
@@ -201,8 +238,65 @@ const startJob = async ({ url: rawUrl, quality = 'best' }) => {
     return publicJob(job);
 };
 
+/**
+ * Hosted mode: pipe one ready-made file from the source site to the browser.
+ * Nothing is stored and no ffmpeg is needed, so it fits a serverless function.
+ */
+const streamDirect = (req, res, query) =>
+    new Promise((resolve, reject) => {
+        const { url } = parseSupportedUrl(query.get('url'));
+        const quality = query.get('quality') || 'best';
+        if (!QUALITIES.includes(quality) || quality === 'audio') {
+            throw new HttpError(400, 'Unknown quality option.');
+        }
+        const cap = quality === 'best' ? '' : `[height<=${quality}]`;
+        const selector = [
+            `b${cap}[protocol^=http][ext=mp4]`, `b${cap}[protocol^=http]`, `b${cap}`,
+            'b[protocol^=http][ext=mp4]', 'b',
+        ].join('/');
+        const name = (query.get('name') || 'video')
+            .replace(/[\\/:*?"<>|]|\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'video';
+
+        const child = spawn(resolveYtDlp(), ['-f', selector, ...BASE_ARGS, '-q', '-o', '-', '--', url], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stderr = '';
+        let started = false;
+        child.stderr.on('data', d => { stderr += d; });
+        child.on('error', err => reject(missingToolError(err)));
+        // Headers wait for the first bytes, so a failed extraction is still a clean error.
+        child.stdout.once('data', first => {
+            started = true;
+            const fallback = name.replace(/[^\x20-\x7e]/g, '_');
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'video/mp4');
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader(
+                'Content-Disposition',
+                `attachment; filename="${fallback}.mp4"; filename*=UTF-8''${encodeURIComponent(name)}.mp4`
+            );
+            res.write(first);
+            child.stdout.pipe(res);
+        });
+        child.on('close', code => {
+            if (started) {
+                // A broken transfer must not look like a complete file.
+                if (code !== 0) res.destroy();
+                resolve();
+            } else {
+                reject(new HttpError(422, code === 0 ? 'No downloadable video was found.' : describeFailure(stderr)));
+            }
+        });
+        res.on('close', () => child.kill('SIGKILL'));
+    });
+
 const readJson = (req) =>
     new Promise((resolve, reject) => {
+        // Vercel's Node helpers have already consumed and parsed the body.
+        if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+            resolve(req.body);
+            return;
+        }
         if (!/^application\/json/i.test(req.headers['content-type'] ?? '')) {
             reject(new HttpError(415, 'Expected a JSON body.'));
             return;
@@ -243,6 +337,8 @@ const sendFile = (res, job) => {
 
 /** Other websites must not be able to drive this API from the user's browser. */
 const isSameOrigin = (req) => {
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin' && site !== 'none') return false;
     const origin = req.headers.origin;
     if (!origin) return true;
     try {
@@ -252,17 +348,19 @@ const isSameOrigin = (req) => {
     }
 };
 
+const health = async (res, mode) => {
+    try {
+        const { code, stdout } = await runYtDlp(['--version'], { timeoutMs: 15_000 });
+        return sendJson(res, 200, { ok: code === 0, mode, version: stdout.trim() || null });
+    } catch {
+        return sendJson(res, 200, { ok: false, mode, version: null });
+    }
+};
+
 const route = async (req, res, pathname) => {
     if (!isSameOrigin(req)) throw new HttpError(403, 'Cross-origin requests are not allowed.');
 
-    if (pathname === '/health' && req.method === 'GET') {
-        try {
-            const { code, stdout } = await runYtDlp(['--version'], { timeoutMs: 15_000 });
-            return sendJson(res, 200, { ok: code === 0, version: stdout.trim() || null });
-        } catch {
-            return sendJson(res, 200, { ok: false, version: null });
-        }
-    }
+    if (pathname === '/health' && req.method === 'GET') return health(res, 'local');
     if (pathname === '/info' && req.method === 'POST') {
         const { url } = await readJson(req);
         return sendJson(res, 200, await getInfo(url));
@@ -288,6 +386,30 @@ const route = async (req, res, pathname) => {
     throw new HttpError(404, 'Not found.');
 };
 
+const hostedRoute = async (req, res, pathname, query) => {
+    if (!isSameOrigin(req)) throw new HttpError(403, 'Cross-origin requests are not allowed.');
+
+    if (pathname === '/health' && req.method === 'GET') return health(res, 'hosted');
+    if (pathname === '/info' && req.method === 'POST') {
+        const { url } = await readJson(req);
+        return sendJson(res, 200, await getInfo(url, { direct: true }));
+    }
+    if (pathname === '/file' && req.method === 'GET') return streamDirect(req, res, query);
+    throw new HttpError(404, 'Not found.');
+};
+
+const fail = (res, err) => {
+    if (!err.status) console.error('[downloader]', err);
+    if (res.headersSent) res.destroy();
+    else sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Something went wrong on the server.' });
+};
+
+/** Entry point for the Vercel functions in api/downloader/. */
+export const hostedHandler = (req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+    return hostedRoute(req, res, pathname.slice(PREFIX.length), searchParams).catch(err => fail(res, err));
+};
+
 /** Connect-style middleware; everything outside /api/downloader falls through. */
 export const downloaderMiddleware = (req, res, next) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -295,11 +417,7 @@ export const downloaderMiddleware = (req, res, next) => {
         next();
         return;
     }
-    route(req, res, pathname.slice(PREFIX.length)).catch(err => {
-        if (!err.status) console.error('[downloader]', err);
-        if (res.headersSent) res.end();
-        else sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Something went wrong on the server.' });
-    });
+    route(req, res, pathname.slice(PREFIX.length)).catch(err => fail(res, err));
 };
 
 /** Vite plugin: serves the API from `npm run dev` and `npm run preview`. */
