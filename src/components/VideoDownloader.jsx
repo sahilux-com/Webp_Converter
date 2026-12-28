@@ -24,7 +24,7 @@ const request = async (path, options) => {
     try {
         response = await fetch(`${API}${path}`, options);
     } catch {
-        throw new Error('The download service is not reachable. Start the app with "npm run dev".');
+        throw new Error('The download service is not reachable. Check your connection and try again.');
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
@@ -55,11 +55,16 @@ const VideoDownloader = () => {
     const [job, setJob] = useState(null);
     const [error, setError] = useState(null);
     const [serviceOk, setServiceOk] = useState(true);
+    // 'local' downloads through jobs with progress; 'hosted' streams the file directly.
+    const [mode, setMode] = useState('local');
     const pollRef = useRef(null);
 
     useEffect(() => {
         request('/health')
-            .then(data => setServiceOk(data.ok))
+            .then(data => {
+                setServiceOk(data.ok);
+                if (data.mode) setMode(data.mode);
+            })
             .catch(() => setServiceOk(false));
         return () => clearTimeout(pollRef.current);
     }, []);
@@ -107,6 +112,12 @@ const VideoDownloader = () => {
 
     const handleDownload = async () => {
         setError(null);
+        if (mode === 'hosted') {
+            const params = new URLSearchParams({ url: info.url, quality, name: info.title });
+            triggerDownload(`${API}/file?${params}`, `${info.title}.mp4`);
+            toast.success('Download started — check your browser downloads');
+            return;
+        }
         try {
             const started = await postJson('/jobs', { url: info.url, quality });
             setJob(started);
@@ -122,7 +133,10 @@ const VideoDownloader = () => {
         setJob(null);
     };
 
-    const qualityOptions = QUALITIES.filter(q => !q.height || !info?.maxHeight || q.height <= info.maxHeight);
+    const qualityOptions = QUALITIES.filter(q =>
+        (q.id !== 'audio' || mode === 'local')
+        && (!q.height || !info?.maxHeight || q.height <= info.maxHeight)
+    );
 
     return (
         <div className="space-y-6">
@@ -130,8 +144,9 @@ const VideoDownloader = () => {
                 <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
                     <AlertTriangle size={18} className="mt-0.5 shrink-0" />
                     <p>
-                        The download service needs <code className="font-mono">yt-dlp</code> and{' '}
-                        <code className="font-mono">ffmpeg</code> on this machine. Install them
+                        The download service is not available right now. If you are running the app
+                        yourself, install <code className="font-mono">yt-dlp</code> and{' '}
+                        <code className="font-mono">ffmpeg</code>{' '}
                         (<code className="font-mono">pip install -U yt-dlp</code>), then restart{' '}
                         <code className="font-mono">npm run dev</code>.
                     </p>

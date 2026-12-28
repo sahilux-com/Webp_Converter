@@ -89,8 +89,16 @@ WebM and the tab says so instead of failing silently.
 2. Click **Fetch video**, choose a quality, then **Download MP4** (or **MP3**).
 3. The file is fetched by yt-dlp on your machine and handed to the browser when ready.
 
-The downloader needs the app to be running through `npm run dev` or `npm run preview`
-(the API lives in `server/downloader.js` and is not part of a static `dist` deploy).
+The API lives in `server/downloader.js` and runs in two modes:
+
+- **Local** (`npm run dev` / `npm run preview`): uses yt-dlp and ffmpeg from your machine,
+  merges the best video and audio streams, shows progress and supports MP3.
+- **Hosted on Vercel** (`api/downloader/`, `vercel.json`): the build bundles the standalone
+  yt-dlp binary and the functions stream a ready-made MP4 straight to the browser. There is
+  no ffmpeg there, so quality is limited to what the site offers as a single file (full
+  quality on X, Pinterest and Instagram; low resolution on YouTube) and MP3 is not offered.
+  Some sites, YouTube in particular, often refuse requests coming from cloud servers.
+
 Sites change often — if a link stops working, update with `pip install -U yt-dlp`.
 Only download content you own or have permission to save.
 
