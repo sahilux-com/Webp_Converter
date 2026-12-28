@@ -394,6 +394,9 @@ const hostedRoute = async (req, res, pathname, query) => {
         const { url } = await readJson(req);
         return sendJson(res, 200, await getInfo(url, { direct: true }));
     }
+    if (pathname === '/info' && req.method === 'GET') {
+        return sendJson(res, 200, await getInfo(query.get('url'), { direct: true }));
+    }
     if (pathname === '/file' && req.method === 'GET') return streamDirect(req, res, query);
     throw new HttpError(404, 'Not found.');
 };
