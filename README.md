@@ -25,7 +25,7 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 
 ### Prerequisites
 
-- Node.js (v14 or higher)
+- Node.js 20.19+ or 22.12+
 - npm or yarn
 - For the **Download** tab only: [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
   [ffmpeg](https://ffmpeg.org/) on your `PATH` (`pip install -U yt-dlp`; `brew install ffmpeg`
@@ -33,10 +33,13 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 
 ### Installation
 
+With [Claude Code](https://claude.com/claude-code), clone the repository, open it and type
+`/run-local`: it checks the tools, starts the app and helps if a download fails. By hand:
+
 1. Clone the repository:
    ```bash
    git clone <repository-url>
-   cd webp-converter
+   cd Webp_Converter
    ```
 
 2. Install dependencies:
