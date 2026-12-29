@@ -17,13 +17,16 @@ const REASONS = [
     ['geo_blocked', /not available (in|from) your (country|location)|geo.?restrict/i],
     ['format_unavailable', /requested format is not available|no video formats/i],
     ['forbidden', /HTTP Error 403/i],
-    ['unavailable', /video unavailable|not available|HTTP Error 404|no longer available|been removed/i],
+    ['unavailable', /video (is )?unavailable|not available|HTTP Error 404|no longer available|been removed/i],
     ['network', /timed out|connection|resolve|proxy|SSL/i],
 ];
 
 /** Short, searchable category for yt-dlp's raw error output. */
-export const classifyFailure = (stderr) =>
-    REASONS.find(([, pattern]) => pattern.test(stderr))?.[0] ?? 'extraction_failed';
+export const classifyFailure = (stderr) => {
+    // Warnings can mention unrelated trouble, so only the errors count.
+    const errors = stderr.split('\n').filter(l => l.startsWith('ERROR:')).join('\n');
+    return REASONS.find(([, pattern]) => pattern.test(errors))?.[0] ?? 'extraction_failed';
+};
 
 /** The link without tracking parameters; YouTube's `v` is the only one that matters. */
 const cleanUrl = (raw) => {

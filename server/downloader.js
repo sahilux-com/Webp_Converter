@@ -54,7 +54,14 @@ const resolveYtDlp = () => {
     return ytDlpPath;
 };
 
-const BASE_ARGS = ['--no-playlist', '--no-warnings', '--no-cache-dir'];
+// Warnings stay on: they only reach the log, and often name the real cause.
+const BASE_ARGS = ['--no-playlist', '--no-cache-dir'];
+// yt-dlp needs a JavaScript runtime to see all YouTube formats. Without one the
+// single-file MP4 that hosted mode relies on is missing. Only for the bundled
+// binary, because older local installs do not know the option.
+if (!process.env.YT_DLP_PATH && existsSync(BUNDLED_YT_DLP)) {
+    BASE_ARGS.push('--js-runtimes', `node:${process.execPath}`);
+}
 
 class HttpError extends Error {
     /** `reason` and `detail` are for the log only and never reach the browser. */
