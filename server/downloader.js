@@ -148,20 +148,25 @@ const missingToolError = (err) =>
         : err;
 
 /** Last "ERROR: ..." line of yt-dlp's output, which is the human-readable cause. */
-const describeFailure = (stderr) => {
+const describeFailure = (stderr, hosted) => {
     const lines = stderr.split('\n').map(l => l.trim()).filter(Boolean);
     const line = lines.reverse().find(l => l.startsWith('ERROR:')) ?? lines[0] ?? 'yt-dlp failed.';
     if (/confirm you.re not a bot|login required|rate-limit reached/i.test(line)) {
+        // YouTube blocks cloud servers by address, so waiting is not much of an answer.
+        if (hosted && line.startsWith('ERROR: [youtube')) {
+            return 'YouTube is blocking this website\'s server right now, so your link is probably fine. '
+                + 'YouTube downloads work best when you run the app on your own computer (the README has the steps).';
+        }
         return 'This site is refusing requests from the server right now (it asks for a sign-in). Try again later.';
     }
     return line.replace(/^ERROR:\s*/, '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 300);
 };
 
-const extractionError = (stderr) =>
-    new HttpError(422, describeFailure(stderr), { reason: classifyFailure(stderr), detail: stderr });
+const extractionError = (stderr, hosted = false) =>
+    new HttpError(422, describeFailure(stderr, hosted), { reason: classifyFailure(stderr), detail: stderr });
 
 /** One extraction; returns yt-dlp's description of the video and its formats. */
-const extract = async (url) => {
+const extract = async (url, hosted) => {
     let result;
     try {
         result = await runYtDlp(['-J', ...BASE_ARGS, '--', url], { timeoutMs: INFO_TIMEOUT_MS });
@@ -171,7 +176,7 @@ const extract = async (url) => {
     if (result.timedOut) {
         throw new HttpError(504, 'The site took too long to respond. Try again.', { reason: 'timeout', detail: result.stderr });
     }
-    if (result.code !== 0) throw extractionError(result.stderr);
+    if (result.code !== 0) throw extractionError(result.stderr, hosted);
 
     const data = JSON.parse(result.stdout);
     // Some links (e.g. a tweet with several clips) come back as a playlist.
@@ -181,7 +186,7 @@ const extract = async (url) => {
 const getInfo = async (rawUrl, log, { direct = false } = {}) => {
     const { url, platform } = parseSupportedUrl(rawUrl);
     log.link({ url, platform });
-    const data = await extract(url);
+    const data = await extract(url, direct);
     const formats = data.formats ?? [];
     const heights = direct
         ? availableResolutions(formats, Boolean(resolveFfmpeg()))
@@ -320,7 +325,7 @@ const streamVideo = async (res, query, log) => {
 
     const dir = await mkdtemp(path.join(tmpdir(), 'media-studio-dl-'));
     try {
-        const info = await extract(url);
+        const info = await extract(url, true);
         if (cancelled) {
             log.cancelled();
             return;
@@ -393,7 +398,7 @@ const streamVideo = async (res, query, log) => {
         if (cancelled) {
             log.cancelled();
         } else if (codes.some(code => code !== 0)) {
-            if (!res.headersSent) throw extractionError(stderr);
+            if (!res.headersSent) throw extractionError(stderr, true);
             throw new HttpError(502, 'The transfer broke off part-way.', { reason: 'transfer_failed', detail: stderr });
         } else if (!res.headersSent) {
             throw new HttpError(422, 'No downloadable video was found.', { reason: 'no_file', detail: stderr });
