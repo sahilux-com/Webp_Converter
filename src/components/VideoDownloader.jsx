@@ -19,6 +19,9 @@ const QUALITIES = [
     { id: 'audio', label: 'MP3 audio' },
 ];
 
+/** The ref finds the matching line in the server log. */
+const withRef = (message, ref) => (ref ? `${message} (ref: ${ref})` : message);
+
 const request = async (path, options) => {
     let response;
     try {
@@ -27,7 +30,7 @@ const request = async (path, options) => {
         throw new Error('The download service is not reachable. Check your connection and try again.');
     }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+    if (!response.ok) throw new Error(withRef(data.error || `Request failed (${response.status})`, data.ref));
     return data;
 };
 
@@ -99,7 +102,7 @@ const VideoDownloader = () => {
                     saveFile(next);
                     toast.success('Download ready');
                 } else if (next.status === 'error') {
-                    setError(next.error);
+                    setError(withRef(next.error, next.ref));
                 } else {
                     poll(id);
                 }

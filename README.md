@@ -99,6 +99,15 @@ The API lives in `server/downloader.js` and runs in two modes:
   quality on X, Pinterest and Instagram; low resolution on YouTube) and MP3 is not offered.
   Some sites, YouTube in particular, often refuse requests coming from cloud servers.
 
+#### Finding out why a link failed
+
+Each fetch and download writes one JSON line with the link, the outcome, a `reason` (such as
+`bot_check`, `login_required`, `geo_blocked` or `timeout`) and yt-dlp's original error in
+`detail`. The error in the app ends with a `ref`; search the log for it.
+
+- **Local**: `logs/downloader.log`, and the terminal running `npm run dev`.
+- **Hosted**: the **Logs** tab of the Vercel project. The Hobby plan keeps these for one hour.
+
 Sites change often — if a link stops working, update with `pip install -U yt-dlp`.
 Only download content you own or have permission to save.
 
