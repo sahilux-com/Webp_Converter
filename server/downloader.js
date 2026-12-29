@@ -4,19 +4,21 @@
 // It runs in two modes:
 //  - local:  mounted into the Vite dev/preview server (vite.config.js). Uses
 //            yt-dlp + ffmpeg from the machine, download jobs with progress.
-//  - hosted: Vercel functions in api/downloader/. Stateless and without
-//            ffmpeg, so it streams a ready-made single-file MP4 straight
-//            through to the browser instead of merging separate streams.
+//  - hosted: Vercel functions in api/downloader/. Stateless, so it streams the
+//            video straight through to the browser. When the best quality comes
+//            as separate video and audio, ffmpeg joins them on the way.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, chmodSync, constants, copyFileSync, createReadStream, existsSync } from 'node:fs';
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classifyFailure, createRequestLog } from './downloadLog.js';
+import { availableResolutions, pickFormats, resolutionOf } from './formats.js';
 
 const PREFIX = '/api/downloader';
 const BUNDLED_YT_DLP = path.join(process.cwd(), 'bin', 'yt-dlp');
+const BUNDLED_FFMPEG = path.join(process.cwd(), 'bin', 'ffmpeg');
 const JOB_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_JOBS = 3;
 const INFO_TIMEOUT_MS = 60 * 1000;
@@ -28,30 +30,39 @@ const PLATFORMS = [
     { id: 'instagram', label: 'Instagram', hosts: ['instagram.com', 'instagr.am'] },
 ];
 
-const QUALITIES = ['best', '1080', '720', '480', '360', 'audio'];
+const QUALITIES = ['best', '2160', '1440', '1080', '720', '480', '360', 'audio'];
 
 const jobs = new Map();
+
+/** The bundle can lose its executable bit and is read-only; then use a copy in the temp dir. */
+const executable = (file) => {
+    try {
+        accessSync(file, constants.X_OK);
+        return file;
+    } catch {
+        const copy = path.join(tmpdir(), path.basename(file));
+        copyFileSync(file, copy);
+        chmodSync(copy, 0o755);
+        return copy;
+    }
+};
 
 let ytDlpPath;
 /** YT_DLP_PATH, else the binary bundled with a hosted deploy, else the PATH. */
 const resolveYtDlp = () => {
-    if (ytDlpPath) return ytDlpPath;
-    if (process.env.YT_DLP_PATH) {
-        ytDlpPath = process.env.YT_DLP_PATH;
-    } else if (existsSync(BUNDLED_YT_DLP)) {
-        ytDlpPath = BUNDLED_YT_DLP;
-        try {
-            accessSync(BUNDLED_YT_DLP, constants.X_OK);
-        } catch {
-            // The bundle is read-only; run an executable copy from the temp dir.
-            ytDlpPath = path.join(tmpdir(), 'yt-dlp');
-            copyFileSync(BUNDLED_YT_DLP, ytDlpPath);
-            chmodSync(ytDlpPath, 0o755);
-        }
-    } else {
-        ytDlpPath = 'yt-dlp';
-    }
+    ytDlpPath ??= process.env.YT_DLP_PATH
+        || (existsSync(BUNDLED_YT_DLP) ? executable(BUNDLED_YT_DLP) : 'yt-dlp');
     return ytDlpPath;
+};
+
+let ffmpegPath;
+/** Hosted mode only: FFMPEG_PATH or the bundled binary; null means no joining. */
+const resolveFfmpeg = () => {
+    if (ffmpegPath === undefined) {
+        ffmpegPath = process.env.FFMPEG_PATH
+            || (existsSync(BUNDLED_FFMPEG) ? executable(BUNDLED_FFMPEG) : null);
+    }
+    return ffmpegPath;
 };
 
 // Warnings stay on: they only reach the log, and often name the real cause.
@@ -97,16 +108,31 @@ export const parseSupportedUrl = (raw) => {
     return { url: url.toString(), platform };
 };
 
+// The standalone yt-dlp binary runs itself in a second process, which survives
+// when only the first is killed. A group of their own lets both be stopped.
+const canKillGroup = process.platform !== 'win32';
+const spawnGroup = (command, args, options) => spawn(command, args, { ...options, detached: canKillGroup });
+const killGroup = (child) => {
+    if (!child.pid) return;
+    try {
+        if (canKillGroup) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+    } catch {
+        // Already gone.
+    }
+};
+
 const runYtDlp = (args, { timeoutMs } = {}) =>
     new Promise((resolve, reject) => {
-        const child = spawn(resolveYtDlp(), args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawnGroup(resolveYtDlp(), args, { stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         let timedOut = false;
         const timer = timeoutMs && setTimeout(() => {
             timedOut = true;
-            child.kill('SIGKILL');
+            killGroup(child);
         }, timeoutMs);
+        child.stdout.setEncoding('utf8');
         child.stdout.on('data', d => { stdout += d; });
         child.stderr.on('data', d => { stderr += d; });
         child.on('error', reject);
@@ -134,13 +160,8 @@ const describeFailure = (stderr) => {
 const extractionError = (stderr) =>
     new HttpError(422, describeFailure(stderr), { reason: classifyFailure(stderr), detail: stderr });
 
-/** Formats that already hold video and audio in one plain http(s) file. */
-const isDirectFormat = (f) =>
-    f.vcodec !== 'none' && f.acodec !== 'none' && /^https?$/.test(f.protocol ?? '');
-
-const getInfo = async (rawUrl, log, { direct = false } = {}) => {
-    const { url, platform } = parseSupportedUrl(rawUrl);
-    log.link({ url, platform });
+/** One extraction; returns yt-dlp's description of the video and its formats. */
+const extract = async (url) => {
     let result;
     try {
         result = await runYtDlp(['-J', ...BASE_ARGS, '--', url], { timeoutMs: INFO_TIMEOUT_MS });
@@ -152,15 +173,19 @@ const getInfo = async (rawUrl, log, { direct = false } = {}) => {
     }
     if (result.code !== 0) throw extractionError(result.stderr);
 
-    let data = JSON.parse(result.stdout);
+    const data = JSON.parse(result.stdout);
     // Some links (e.g. a tweet with several clips) come back as a playlist.
-    if (data._type === 'playlist' && data.entries?.length) data = data.entries[0];
+    return data._type === 'playlist' && data.entries?.length ? data.entries[0] : data;
+};
 
-    const heights = [...new Set(
-        (data.formats ?? [])
-            .filter(f => (direct ? isDirectFormat(f) : f.vcodec && f.vcodec !== 'none') && f.height)
-            .map(f => f.height)
-    )].sort((a, b) => b - a);
+const getInfo = async (rawUrl, log, { direct = false } = {}) => {
+    const { url, platform } = parseSupportedUrl(rawUrl);
+    log.link({ url, platform });
+    const data = await extract(url);
+    const formats = data.formats ?? [];
+    const heights = direct
+        ? availableResolutions(formats, Boolean(resolveFfmpeg()))
+        : formats.filter(f => f.vcodec && f.vcodec !== 'none' && f.height).map(resolutionOf).sort((a, b) => b - a);
 
     return {
         url,
@@ -176,8 +201,8 @@ const getInfo = async (rawUrl, log, { direct = false } = {}) => {
 
 const formatArgs = (quality) => {
     if (quality === 'audio') return ['-x', '--audio-format', 'mp3', '--audio-quality', '0'];
-    // Prefer H.264/AAC so the merged MP4 plays everywhere without re-encoding.
-    const sort = quality === 'best' ? 'vcodec:h264,res,acodec:m4a' : `res:${quality},vcodec:h264,acodec:m4a`;
+    // Resolution first, then H.264/AAC, which plays everywhere without re-encoding.
+    const sort = quality === 'best' ? 'res,vcodec:h264,acodec:m4a' : `res:${quality},vcodec:h264,acodec:m4a`;
     return ['-f', 'bv*+ba/b', '-S', sort, '--merge-output-format', 'mp4'];
 };
 
@@ -269,37 +294,89 @@ const startJob = async ({ url: rawUrl, quality = 'best' }, log) => {
 };
 
 /**
- * Hosted mode: pipe one ready-made file from the source site to the browser.
- * Nothing is stored and no ffmpeg is needed, so it fits a serverless function.
+ * Hosted mode: pipe the video from the source site to the browser. Nothing is
+ * stored, so the length of a video is not limited by the function's disk.
  */
-const streamDirect = (req, res, query, log) =>
-    new Promise((resolve, reject) => {
-        const { url, platform } = parseSupportedUrl(query.get('url'));
-        const quality = query.get('quality') || 'best';
-        log.link({ url, platform });
-        log.add({ quality });
-        if (!QUALITIES.includes(quality) || quality === 'audio') {
-            throw new HttpError(400, 'Unknown quality option.');
-        }
-        const cap = quality === 'best' ? '' : `[height<=${quality}]`;
-        const selector = [
-            `b${cap}[protocol^=http][ext=mp4]`, `b${cap}[protocol^=http]`, `b${cap}`,
-            'b[protocol^=http][ext=mp4]', 'b',
-        ].join('/');
-        const name = (query.get('name') || 'video')
-            .replace(/[\\/:*?"<>|]|\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'video';
+const streamVideo = async (res, query, log) => {
+    const { url, platform } = parseSupportedUrl(query.get('url'));
+    const quality = query.get('quality') || 'best';
+    log.link({ url, platform });
+    log.add({ quality });
+    if (!QUALITIES.includes(quality) || quality === 'audio') throw new HttpError(400, 'Unknown quality option.');
+    const name = (query.get('name') || 'video')
+        .replace(/[\\/:*?"<>|]|\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'video';
 
-        const child = spawn(resolveYtDlp(), ['-f', selector, ...BASE_ARGS, '-q', '-o', '-', '--', url], {
-            stdio: ['ignore', 'pipe', 'pipe'],
-        });
+    const children = [];
+    let cancelled = false;
+    let finished = false;
+    // Only what is still running: the id of a finished process can be reused.
+    const killAll = () => children.filter(c => c.exitCode === null && c.signalCode === null)
+        .forEach(killGroup);
+    res.on('close', () => {
+        // Closed before the end was sent: the browser went away.
+        if (!finished) cancelled = true;
+        killAll();
+    });
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'media-studio-dl-'));
+    try {
+        const info = await extract(url);
+        if (cancelled) {
+            log.cancelled();
+            return;
+        }
+        const picked = pickFormats(info.formats ?? [], quality, Boolean(resolveFfmpeg()));
+        // 'b' covers sites that only offer a segmented stream.
+        const ids = picked.length ? picked.map(f => f.format_id) : ['b'];
+        log.add({ formats: ids.join('+'), height: picked[0] ? resolutionOf(picked[0]) : null });
+
+        // Reusing the extraction keeps it at one per download, however many streams there are.
+        const infoFile = path.join(dir, 'info.json');
+        await writeFile(infoFile, JSON.stringify(info));
+
         let stderr = '';
-        let started = false;
-        let cancelled = false;
-        child.stderr.on('data', d => { stderr += d; });
-        child.on('error', err => reject(missingToolError(err)));
-        // Headers wait for the first bytes, so a failed extraction is still a clean error.
-        child.stdout.once('data', first => {
-            started = true;
+        const exits = [];
+        const start = (command, args, stdio) => {
+            const child = spawnGroup(command, args, { stdio });
+            children.push(child);
+            child.stderr.on('data', d => { stderr += d; });
+            exits.push(new Promise((resolve, reject) => {
+                child.on('error', err => {
+                    killAll();
+                    reject(err);
+                });
+                child.on('close', code => {
+                    // The others would wait forever for a stream that broke off.
+                    if (code !== 0) killAll();
+                    resolve(code);
+                });
+            }));
+            return child;
+        };
+
+        const sources = ids.map(id => start(
+            resolveYtDlp(),
+            [...BASE_ARGS, '-q', '-f', id, '--load-info-json', infoFile, '-o', '-'],
+            ['ignore', 'pipe', 'pipe'],
+        ));
+        let output = sources[0].stdout;
+        if (sources.length === 2) {
+            const ffmpeg = start(resolveFfmpeg(), [
+                '-v', 'error', '-nostdin', '-i', 'pipe:3', '-i', 'pipe:4',
+                '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy',
+                // A normal MP4 needs its header rewritten at the end, which a stream cannot do.
+                '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
+            ], ['ignore', 'pipe', 'pipe', 'pipe', 'pipe']);
+            sources.forEach((source, i) => {
+                // A closed pipe is reported through the exit codes.
+                ffmpeg.stdio[i + 3].on('error', () => {});
+                source.stdout.pipe(ffmpeg.stdio[i + 3]);
+            });
+            output = ffmpeg.stdout;
+        }
+
+        // Headers wait for the first bytes, so a failed start is still a clean error.
+        output.once('data', first => {
             const fallback = name.replace(/[^\x20-\x7e]/g, '_');
             res.statusCode = 200;
             res.setHeader('Content-Type', 'video/mp4');
@@ -309,33 +386,27 @@ const streamDirect = (req, res, query, log) =>
                 `attachment; filename="${fallback}.mp4"; filename*=UTF-8''${encodeURIComponent(name)}.mp4`
             );
             res.write(first);
-            child.stdout.pipe(res);
+            output.pipe(res, { end: false });
         });
-        child.on('close', code => {
-            if (cancelled) {
-                log.cancelled();
-                resolve();
-            } else if (started) {
-                // A broken transfer must not look like a complete file.
-                if (code !== 0) {
-                    res.destroy();
-                    log.error(new HttpError(502, 'The transfer broke off part-way.', { reason: 'transfer_failed', detail: stderr }));
-                } else {
-                    log.ok();
-                }
-                resolve();
-            } else {
-                reject(code === 0
-                    ? new HttpError(422, 'No downloadable video was found.', { reason: 'no_file', detail: stderr })
-                    : extractionError(stderr));
-            }
-        });
-        res.on('close', () => {
-            // Closed while yt-dlp was still running: the browser went away.
-            if (child.exitCode === null && !res.writableFinished) cancelled = true;
-            child.kill('SIGKILL');
-        });
-    });
+
+        const codes = await Promise.all(exits).catch(err => { throw missingToolError(err); });
+        if (cancelled) {
+            log.cancelled();
+        } else if (codes.some(code => code !== 0)) {
+            if (!res.headersSent) throw extractionError(stderr);
+            throw new HttpError(502, 'The transfer broke off part-way.', { reason: 'transfer_failed', detail: stderr });
+        } else if (!res.headersSent) {
+            throw new HttpError(422, 'No downloadable video was found.', { reason: 'no_file', detail: stderr });
+        } else {
+            finished = true;
+            res.end();
+            log.ok();
+        }
+    } finally {
+        killAll();
+        await rm(dir, { recursive: true, force: true });
+    }
+};
 
 const readJson = (req) =>
     new Promise((resolve, reject) => {
@@ -463,7 +534,7 @@ const hostedRoute = async (req, res, pathname, query) => {
         });
     }
     if (pathname === '/file' && req.method === 'GET') {
-        return logged(res, 'hosted', 'download', log => streamDirect(req, res, query, log));
+        return logged(res, 'hosted', 'download', log => streamVideo(res, query, log));
     }
     throw new HttpError(404, 'Not found.');
 };

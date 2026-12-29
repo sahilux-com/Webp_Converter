@@ -12,6 +12,8 @@ const API = '/api/downloader';
 
 const QUALITIES = [
     { id: 'best', label: 'Best' },
+    { id: '2160', label: '4K', height: 2160 },
+    { id: '1440', label: '1440p', height: 1440 },
     { id: '1080', label: '1080p', height: 1080 },
     { id: '720', label: '720p', height: 720 },
     { id: '480', label: '480p', height: 480 },
