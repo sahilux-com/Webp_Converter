@@ -1,9 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "node scripts/fetch-yt-dlp.mjs && npm run build",
+  "buildCommand": "node scripts/fetch-binaries.mjs && npm run build",
   "functions": {
     "api/downloader/*.js": {
-      "includeFiles": "bin/yt-dlp",
+      "includeFiles": "bin/*",
       "maxDuration": 300
     }
   }

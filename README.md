@@ -25,7 +25,7 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 
 ### Prerequisites
 
-- Node.js (v14 or higher)
+- Node.js 20.19+ or 22.12+
 - npm or yarn
 - For the **Download** tab only: [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
   [ffmpeg](https://ffmpeg.org/) on your `PATH` (`pip install -U yt-dlp`; `brew install ffmpeg`
@@ -33,10 +33,13 @@ A minimalist, high-performance client-side media converter built with **Vite**, 
 
 ### Installation
 
+With [Claude Code](https://claude.com/claude-code), clone the repository, open it and type
+`/run-local`: it checks the tools, starts the app and helps if a download fails. By hand:
+
 1. Clone the repository:
    ```bash
    git clone <repository-url>
-   cd webp-converter
+   cd Webp_Converter
    ```
 
 2. Install dependencies:
@@ -93,10 +96,10 @@ The API lives in `server/downloader.js` and runs in two modes:
 
 - **Local** (`npm run dev` / `npm run preview`): uses yt-dlp and ffmpeg from your machine,
   merges the best video and audio streams, shows progress and supports MP3.
-- **Hosted on Vercel** (`api/downloader/`, `vercel.json`): the build bundles the standalone
-  yt-dlp binary and the functions stream a ready-made MP4 straight to the browser. There is
-  no ffmpeg there, so quality is limited to what the site offers as a single file (full
-  quality on X, Pinterest and Instagram; low resolution on YouTube) and MP3 is not offered.
+- **Hosted on Vercel** (`api/downloader/`, `vercel.json`): the build bundles yt-dlp and ffmpeg.
+  The functions stream the video straight to the browser and join separate video and audio on
+  the way, so YouTube works up to 4K. A download must finish within the 300 second function
+  limit, so pick a lower quality for long videos. There is no progress bar and no MP3.
   Some sites, YouTube in particular, often refuse requests coming from cloud servers.
 
 #### Finding out why a link failed
@@ -107,6 +110,9 @@ Each fetch and download writes one JSON line with the link, the outcome, a `reas
 
 - **Local**: `logs/downloader.log`, and the terminal running `npm run dev`.
 - **Hosted**: the **Logs** tab of the Vercel project. The Hobby plan keeps these for one hour.
+
+YouTube offers 1440p and 4K only as AV1 or VP9, which some players (QuickTime on many Macs) cannot
+open; VLC and Chrome can. Up to 1080p the file is normally H.264, which plays everywhere.
 
 Sites change often — if a link stops working, update with `pip install -U yt-dlp`.
 Only download content you own or have permission to save.
