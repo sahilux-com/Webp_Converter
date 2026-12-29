@@ -13,6 +13,7 @@ import { accessSync, chmodSync, constants, copyFileSync, createReadStream, exist
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { classifyFailure, createRequestLog } from './downloadLog.js';
 
 const PREFIX = '/api/downloader';
 const BUNDLED_YT_DLP = path.join(process.cwd(), 'bin', 'yt-dlp');
@@ -56,9 +57,12 @@ const resolveYtDlp = () => {
 const BASE_ARGS = ['--no-playlist', '--no-warnings', '--no-cache-dir'];
 
 class HttpError extends Error {
-    constructor(status, message) {
+    /** `reason` and `detail` are for the log only and never reach the browser. */
+    constructor(status, message, { reason, detail } = {}) {
         super(message);
         this.status = status;
+        this.reason = reason;
+        this.detail = detail;
     }
 }
 
@@ -91,19 +95,23 @@ const runYtDlp = (args, { timeoutMs } = {}) =>
         const child = spawn(resolveYtDlp(), args, { stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
-        const timer = timeoutMs && setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+        let timedOut = false;
+        const timer = timeoutMs && setTimeout(() => {
+            timedOut = true;
+            child.kill('SIGKILL');
+        }, timeoutMs);
         child.stdout.on('data', d => { stdout += d; });
         child.stderr.on('data', d => { stderr += d; });
         child.on('error', reject);
         child.on('close', code => {
             clearTimeout(timer);
-            resolve({ code, stdout, stderr });
+            resolve({ code, stdout, stderr, timedOut });
         });
     });
 
 const missingToolError = (err) =>
     err?.code === 'ENOENT'
-        ? new HttpError(503, 'yt-dlp is not available on the server.')
+        ? new HttpError(503, 'yt-dlp is not available on the server.', { reason: 'yt_dlp_missing', detail: err.message })
         : err;
 
 /** Last "ERROR: ..." line of yt-dlp's output, which is the human-readable cause. */
@@ -116,19 +124,26 @@ const describeFailure = (stderr) => {
     return line.replace(/^ERROR:\s*/, '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 300);
 };
 
+const extractionError = (stderr) =>
+    new HttpError(422, describeFailure(stderr), { reason: classifyFailure(stderr), detail: stderr });
+
 /** Formats that already hold video and audio in one plain http(s) file. */
 const isDirectFormat = (f) =>
     f.vcodec !== 'none' && f.acodec !== 'none' && /^https?$/.test(f.protocol ?? '');
 
-const getInfo = async (rawUrl, { direct = false } = {}) => {
+const getInfo = async (rawUrl, log, { direct = false } = {}) => {
     const { url, platform } = parseSupportedUrl(rawUrl);
+    log.link({ url, platform });
     let result;
     try {
         result = await runYtDlp(['-J', ...BASE_ARGS, '--', url], { timeoutMs: INFO_TIMEOUT_MS });
     } catch (err) {
         throw missingToolError(err);
     }
-    if (result.code !== 0) throw new HttpError(422, describeFailure(result.stderr));
+    if (result.timedOut) {
+        throw new HttpError(504, 'The site took too long to respond. Try again.', { reason: 'timeout', detail: result.stderr });
+    }
+    if (result.code !== 0) throw extractionError(result.stderr);
 
     let data = JSON.parse(result.stdout);
     // Some links (e.g. a tweet with several clips) come back as a playlist.
@@ -166,6 +181,7 @@ const publicJob = (job) => ({
     filename: job.filename,
     size: job.size,
     error: job.error,
+    ref: job.ref,
 });
 
 const removeJob = async (job) => {
@@ -175,14 +191,16 @@ const removeJob = async (job) => {
     await rm(job.dir, { recursive: true, force: true });
 };
 
-const startJob = async ({ url: rawUrl, quality = 'best' }) => {
-    const { url } = parseSupportedUrl(rawUrl);
+const startJob = async ({ url: rawUrl, quality = 'best' }, log) => {
+    const { url, platform } = parseSupportedUrl(rawUrl);
+    log.link({ url, platform });
+    log.add({ quality });
     if (!QUALITIES.includes(quality)) throw new HttpError(400, 'Unknown quality option.');
     const active = [...jobs.values()].filter(j => j.status === 'downloading' || j.status === 'processing');
     if (active.length >= MAX_ACTIVE_JOBS) throw new HttpError(429, 'Too many downloads in progress. Wait for one to finish.');
 
     const dir = await mkdtemp(path.join(tmpdir(), 'media-studio-dl-'));
-    const job = { id: randomUUID(), dir, status: 'downloading', progress: 0, filename: null, size: null, error: null };
+    const job = { id: randomUUID(), ref: log.ref, dir, status: 'downloading', progress: 0, filename: null, size: null, error: null };
     jobs.set(job.id, job);
     job.expiry = setTimeout(() => removeJob(job), JOB_TTL_MS);
     job.expiry.unref();
@@ -211,28 +229,33 @@ const startJob = async ({ url: rawUrl, quality = 'best' }) => {
             else if (/^\[(Merger|ExtractAudio|VideoRemuxer|VideoConvertor)\]/.test(line)) job.status = 'processing';
         }
     });
-    child.on('error', err => {
+    const failJob = (err) => {
         job.status = 'error';
-        job.error = missingToolError(err).message;
-    });
+        job.error = err.message;
+        log.error(err);
+    };
+    child.on('error', err => failJob(missingToolError(err)));
     child.on('close', async code => {
         job.child = null;
-        if (!jobs.has(job.id) || job.status === 'error') return;
+        if (job.status === 'error') return;
+        if (!jobs.has(job.id)) {
+            log.cancelled();
+            return;
+        }
         if (code !== 0) {
-            job.status = 'error';
-            job.error = describeFailure(stderr);
+            failJob(extractionError(stderr));
             return;
         }
         const files = (await readdir(dir)).filter(f => !/\.(part|ytdl|temp)$/.test(f));
         if (!files.length) {
-            job.status = 'error';
-            job.error = 'yt-dlp finished without producing a file.';
+            failJob(new HttpError(422, 'yt-dlp finished without producing a file.', { reason: 'no_file', detail: stderr }));
             return;
         }
         job.filename = files[0];
         job.size = (await stat(path.join(dir, files[0]))).size;
         job.progress = 100;
         job.status = 'done';
+        log.ok({ size: job.size });
     });
 
     return publicJob(job);
@@ -242,10 +265,12 @@ const startJob = async ({ url: rawUrl, quality = 'best' }) => {
  * Hosted mode: pipe one ready-made file from the source site to the browser.
  * Nothing is stored and no ffmpeg is needed, so it fits a serverless function.
  */
-const streamDirect = (req, res, query) =>
+const streamDirect = (req, res, query, log) =>
     new Promise((resolve, reject) => {
-        const { url } = parseSupportedUrl(query.get('url'));
+        const { url, platform } = parseSupportedUrl(query.get('url'));
         const quality = query.get('quality') || 'best';
+        log.link({ url, platform });
+        log.add({ quality });
         if (!QUALITIES.includes(quality) || quality === 'audio') {
             throw new HttpError(400, 'Unknown quality option.');
         }
@@ -262,6 +287,7 @@ const streamDirect = (req, res, query) =>
         });
         let stderr = '';
         let started = false;
+        let cancelled = false;
         child.stderr.on('data', d => { stderr += d; });
         child.on('error', err => reject(missingToolError(err)));
         // Headers wait for the first bytes, so a failed extraction is still a clean error.
@@ -279,15 +305,29 @@ const streamDirect = (req, res, query) =>
             child.stdout.pipe(res);
         });
         child.on('close', code => {
-            if (started) {
+            if (cancelled) {
+                log.cancelled();
+                resolve();
+            } else if (started) {
                 // A broken transfer must not look like a complete file.
-                if (code !== 0) res.destroy();
+                if (code !== 0) {
+                    res.destroy();
+                    log.error(new HttpError(502, 'The transfer broke off part-way.', { reason: 'transfer_failed', detail: stderr }));
+                } else {
+                    log.ok();
+                }
                 resolve();
             } else {
-                reject(new HttpError(422, code === 0 ? 'No downloadable video was found.' : describeFailure(stderr)));
+                reject(code === 0
+                    ? new HttpError(422, 'No downloadable video was found.', { reason: 'no_file', detail: stderr })
+                    : extractionError(stderr));
             }
         });
-        res.on('close', () => child.kill('SIGKILL'));
+        res.on('close', () => {
+            // Closed while yt-dlp was still running: the browser went away.
+            if (child.exitCode === null && !res.writableFinished) cancelled = true;
+            child.kill('SIGKILL');
+        });
     });
 
 const readJson = (req) =>
@@ -349,12 +389,32 @@ const isSameOrigin = (req) => {
 };
 
 const health = async (res, mode) => {
+    const log = createRequestLog(mode, 'health');
     try {
-        const { code, stdout } = await runYtDlp(['--version'], { timeoutMs: 15_000 });
+        const { code, stdout, stderr } = await runYtDlp(['--version'], { timeoutMs: 15_000 });
+        if (code !== 0) log.error(new HttpError(503, 'yt-dlp does not run.', { reason: 'yt_dlp_broken', detail: stderr }));
         return sendJson(res, 200, { ok: code === 0, mode, version: stdout.trim() || null });
-    } catch {
+    } catch (err) {
+        log.error(missingToolError(err));
         return sendJson(res, 200, { ok: false, mode, version: null });
     }
+};
+
+/** Runs one API action; whatever it throws is logged and answered with the log ref. */
+const logged = async (res, mode, action, run) => {
+    const log = createRequestLog(mode, action);
+    try {
+        await run(log);
+    } catch (err) {
+        log.error(err);
+        fail(res, err, log.ref);
+    }
+};
+
+const sendInfo = async (res, log, rawUrl, options) => {
+    const info = await getInfo(rawUrl, log, options);
+    log.ok({ maxHeight: info.maxHeight });
+    sendJson(res, 200, info);
 };
 
 const route = async (req, res, pathname) => {
@@ -362,11 +422,10 @@ const route = async (req, res, pathname) => {
 
     if (pathname === '/health' && req.method === 'GET') return health(res, 'local');
     if (pathname === '/info' && req.method === 'POST') {
-        const { url } = await readJson(req);
-        return sendJson(res, 200, await getInfo(url));
+        return logged(res, 'local', 'info', async log => sendInfo(res, log, (await readJson(req)).url));
     }
     if (pathname === '/jobs' && req.method === 'POST') {
-        return sendJson(res, 202, await startJob(await readJson(req)));
+        return logged(res, 'local', 'download', async log => sendJson(res, 202, await startJob(await readJson(req), log)));
     }
 
     const match = pathname.match(/^\/jobs\/([0-9a-f-]{36})(\/file)?$/);
@@ -390,21 +449,23 @@ const hostedRoute = async (req, res, pathname, query) => {
     if (!isSameOrigin(req)) throw new HttpError(403, 'Cross-origin requests are not allowed.');
 
     if (pathname === '/health' && req.method === 'GET') return health(res, 'hosted');
-    if (pathname === '/info' && req.method === 'POST') {
-        const { url } = await readJson(req);
-        return sendJson(res, 200, await getInfo(url, { direct: true }));
+    if (pathname === '/info' && (req.method === 'POST' || req.method === 'GET')) {
+        return logged(res, 'hosted', 'info', async log => {
+            const url = req.method === 'POST' ? (await readJson(req)).url : query.get('url');
+            await sendInfo(res, log, url, { direct: true });
+        });
     }
-    if (pathname === '/info' && req.method === 'GET') {
-        return sendJson(res, 200, await getInfo(query.get('url'), { direct: true }));
+    if (pathname === '/file' && req.method === 'GET') {
+        return logged(res, 'hosted', 'download', log => streamDirect(req, res, query, log));
     }
-    if (pathname === '/file' && req.method === 'GET') return streamDirect(req, res, query);
     throw new HttpError(404, 'Not found.');
 };
 
-const fail = (res, err) => {
-    if (!err.status) console.error('[downloader]', err);
+const fail = (res, err, ref) => {
+    // With a ref the error is already in the log.
+    if (!err.status && !ref) console.error('[downloader]', err);
     if (res.headersSent) res.destroy();
-    else sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Something went wrong on the server.' });
+    else sendJson(res, err.status ?? 500, { error: err.status ? err.message : 'Something went wrong on the server.', ref });
 };
 
 /** Entry point for the Vercel functions in api/downloader/. */
